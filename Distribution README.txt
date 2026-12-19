@@ -47,3 +47,16 @@ docked, and to headphones when lifted. It cannot determine whether an undocked
 headset is powered off. Use Manual switching if that behavior suits you better.
 Gen 5 dock detection requires USB access to the base and has not been tested
 on physical A50 hardware by the project author.
+
+
+Diagnostics
+-----------
+Open Diagnostics in the title bar, select Run checks, then review the report.
+Use Share to GitHub to open a public issue draft, then sign in and submit it. You can also use Copy report or Save as text to share privately. You can
+edit the report first. It includes device names, current settings and recent
+status messages. Device names may contain personal labels, so review them
+before sharing. Reports stay local until you share them.
+
+GitHub sharing opens a draft in your browser. Review the report before selecting
+Submit new issue. Submitted issues are public. Long reports are copied to the
+clipboard so you can replace the draft excerpt with the full text.

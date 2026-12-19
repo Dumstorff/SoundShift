@@ -581,6 +581,7 @@ $xaml = @'
           </StackPanel>
         </Border>
         <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,10,0">
+          <Button x:Name="diagnosticsButton" Style="{StaticResource ChromeButtonStyle}" Width="98" Content="Diagnostics" ToolTip="Open audio diagnostics" AutomationProperties.Name="Diagnostics" Margin="0,0,6,0"/>
           <Button x:Name="minimizeButton" Style="{StaticResource ChromeButtonStyle}" ToolTip="Minimize" AutomationProperties.Name="Minimize">
             <Path Data="M 1 6 L 13 6" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.5" Width="14" Height="12" Stretch="Uniform"/>
           </Button>
@@ -894,11 +895,178 @@ $updateTimer.Add_Tick({
 }.GetNewClosure())
 $updateButton.Add_Click({ & $checkForUpdates $true }.GetNewClosure())
 
+$diagnosticState = @{ History = [System.Collections.Generic.Queue[string]]::new(); Last = '' }
 $setStatus = {
     param([string]$message, [string]$badge = '')
+    if ($diagnosticState.Last -ne $message) {
+        $diagnosticState.Last = $message
+        $diagnosticState.History.Enqueue(("[{0:HH:mm:ss}] {1}" -f [DateTime]::Now, $message))
+        while ($diagnosticState.History.Count -gt 100) { [void]$diagnosticState.History.Dequeue() }
+    }
     $statusText.Text = $message
     if ($badge) { $statusBadge.Text = $badge }
 }.GetNewClosure()
+
+$diagnosticsButton = $window.FindName('diagnosticsButton')
+$cleanDiagnosticText = {
+    param([string]$text)
+    if (-not $text) { return '' }
+    $text = [regex]::Replace($text, '(?i)([a-z]:\\|\\\\)[^\r\n]*', '[local path omitted]')
+    $text = [regex]::Replace($text, '(?i)\{[0-9a-f]{8}-[0-9a-f-]{27}\}', '[device ID omitted]')
+    return $text
+}.GetNewClosure()
+
+$makeDiagnosticReport = {
+    param([bool]$runHardwareCheck)
+    $lines = [System.Collections.Generic.List[string]]::new()
+    $lines.Add('SoundShift diagnostics')
+    $lines.Add("Version: $appVersion")
+    try {
+        $os = Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' -ErrorAction Stop
+        $lines.Add("Windows: $($os.ProductName), $($os.DisplayVersion), build $($os.CurrentBuildNumber)")
+    } catch { $lines.Add("Windows: $([Environment]::OSVersion.Version)") }
+    $lines.Add("64-bit process: $([Environment]::Is64BitProcess)")
+    $lines.Add("Monitoring: $($timer.IsEnabled)")
+    $lines.Add("Detection mode: $($modeCombo.SelectedItem.Content)")
+    $lines.Add("Return delay: $($delayInput.Text) seconds")
+    $lines.Add("Selected headphones: $($headCombo.SelectedItem.Name)")
+    $lines.Add("Selected speakers: $($speakerCombo.SelectedItem.Name)")
+    $lines.Add("Current status: $(& $cleanDiagnosticText $statusText.Text)")
+    $lines.Add('')
+    $lines.Add('Default playback output')
+    try { $lines.Add((& $cleanDiagnosticText ([SoundShift.Audio]::GetDefault().Name))) }
+    catch { $lines.Add("Unavailable: $(& $cleanDiagnosticText $_.Exception.Message)") }
+    $lines.Add('')
+    $lines.Add('Active playback outputs')
+    try {
+        $devices = @([SoundShift.Audio]::GetRenderEndpoints())
+        if ($devices.Count -eq 0) { $lines.Add('No active outputs found.') }
+        foreach ($device in $devices) { $lines.Add("- $(& $cleanDiagnosticText $device.Name)") }
+    } catch { $lines.Add("Could not enumerate outputs: $(& $cleanDiagnosticText $_.Exception.Message)") }
+    $lines.Add('')
+    $lines.Add('Headset check')
+    if (-not $runHardwareCheck) {
+        $lines.Add('Select Run checks to test the configured detection mode.')
+    } elseif ($modeCombo.SelectedIndex -eq 5) {
+        try {
+            $state = [SoundShift.HeadsetHid]::GetA50Gen5DockState()
+            $lines.Add("A50 Gen 5 result: $([SoundShift.HeadsetHid]::LastDiagnostic) (code $state)")
+        } catch { $lines.Add("A50 check failed: $(& $cleanDiagnosticText $_.Exception.Message)") }
+    } elseif ($modeCombo.SelectedIndex -eq 0) {
+        try {
+            $state = [SoundShift.HeadsetHid]::GetArctisConnectionState()
+            $lines.Add("Arctis result: $([SoundShift.HeadsetHid]::LastDiagnostic) (code $state)")
+        } catch { $lines.Add("Arctis check failed: $(& $cleanDiagnosticText $_.Exception.Message)") }
+    } else {
+        $lines.Add('This mode uses Windows playback availability or manual switching.')
+        $lines.Add('An ASTRO base or wired headset may stay connected while the headset is off.')
+    }
+    $lines.Add('')
+    $lines.Add('Recent status changes')
+    if ($diagnosticState.History.Count -eq 0) { $lines.Add('No status changes recorded yet.') }
+    foreach ($entry in $diagnosticState.History.ToArray()) { $lines.Add((& $cleanDiagnosticText $entry)) }
+    return ($lines -join [Environment]::NewLine)
+}.GetNewClosure()
+
+$diagnosticXaml = @'
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="SoundShift diagnostics" Width="700" Height="540" MinWidth="480" MinHeight="360"
+        WindowStartupLocation="CenterOwner" FontFamily="Segoe UI">
+  <Grid Margin="20">
+    <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+    <StackPanel Margin="0,0,0,12">
+      <TextBlock x:Name="diagnosticTitle" Text="Audio diagnostics" FontSize="22" FontWeight="SemiBold"/>
+      <TextBlock x:Name="diagnosticHint" Text="Run checks, review the report, then copy, save, or share it to GitHub." TextWrapping="Wrap" Margin="0,5,0,0"/>
+    </StackPanel>
+    <TextBox x:Name="reportBox" Grid.Row="1" IsReadOnly="False" AcceptsReturn="True" AcceptsTab="False"
+             TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" FontFamily="Consolas" FontSize="12" Padding="10"/>
+    <WrapPanel Grid.Row="2" Margin="0,12,0,0">
+      <Button x:Name="runChecks" Content="Run checks" Padding="14,8" Margin="0,0,8,0"/>
+      <Button x:Name="copyReport" Content="Copy report" Padding="14,8" Margin="0,0,8,0"/>
+      <Button x:Name="saveReport" Content="Save as text" Padding="14,8" Margin="0,0,8,0"/>
+      <Button x:Name="shareReport" Content="Share to GitHub" Padding="14,8" Margin="0,0,8,0"/>
+      <Button x:Name="closeReport" Content="Close" Padding="14,8"/>
+    </WrapPanel>
+  </Grid>
+</Window>
+'@
+
+$makeIssueDraft = {
+    param([string]$report)
+    if ($releaseRepository -notmatch '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$') {
+        throw 'GitHub sharing is not configured for this build.'
+    }
+    $newline = [Environment]::NewLine
+    $title = [Uri]::EscapeDataString('SoundShift diagnostics')
+    $base = "https://github.com/$releaseRepository/issues/new?title=$title&body="
+    $limit = [Math]::Min(12000, $report.Length)
+    while ($true) {
+        $truncated = $limit -lt $report.Length
+        $excerpt = $report.Substring(0, $limit)
+        $body = '## SoundShift diagnostic report' + $newline + $newline + '~~~' + $newline + $excerpt + $newline + '~~~'
+        if ($truncated) {
+            $body += $newline + $newline + 'The full report is on the clipboard. Replace the excerpt above with it if needed.'
+        }
+        $url = $base + [Uri]::EscapeDataString($body)
+        if ($url.Length -le 5500 -or $limit -le 256) {
+            return @{ Url = $url; NeedsClipboard = $truncated }
+        }
+        $limit = [Math]::Max(256, [int][Math]::Floor($limit * 0.75))
+    }
+}.GetNewClosure()
+
+$diagnosticsButton.Add_Click({
+    try {
+
+        $dialog = [System.Windows.Markup.XamlReader]::Parse($diagnosticXaml)
+        $dialog.Owner = $window
+        $reportBox = $dialog.FindName('reportBox')
+        if ($settings.DarkMode) {
+            $dialog.Background = $window.Resources['Theme_F5F6F9']
+            $dialog.FindName('diagnosticTitle').Foreground = $window.Resources['Theme_24263A']
+            $dialog.FindName('diagnosticHint').Foreground = $window.Resources['Theme_55596C']
+            $reportBox.Background = $window.Resources['Theme_FAFAFD']
+            $reportBox.Foreground = $window.Resources['Theme_24263A']
+        }
+        $reportBox.Text = & $makeDiagnosticReport $false
+        $dialog.FindName('runChecks').Add_Click({
+            $reportBox.Text = & $makeDiagnosticReport $true
+            $reportBox.ScrollToHome()
+        }.GetNewClosure())
+        $dialog.FindName('copyReport').Add_Click({
+            try { [System.Windows.Clipboard]::SetText($reportBox.Text) }
+            catch { [System.Windows.MessageBox]::Show('Could not copy the report. Try Save as text.', 'SoundShift', 'OK', 'Warning') | Out-Null }
+        }.GetNewClosure())
+        $dialog.FindName('saveReport').Add_Click({
+            $save = New-Object Microsoft.Win32.SaveFileDialog
+            $save.Title = 'Save SoundShift diagnostics'
+            $save.Filter = 'Text files (*.txt)|*.txt'
+            $save.FileName = 'SoundShift-diagnostics.txt'
+            if ($save.ShowDialog($dialog)) {
+                try { [IO.File]::WriteAllText($save.FileName, $reportBox.Text, [Text.UTF8Encoding]::new($false)) }
+                catch { [System.Windows.MessageBox]::Show('Could not save the report.', 'SoundShift', 'OK', 'Warning') | Out-Null }
+            }
+        }.GetNewClosure())
+        $dialog.FindName('shareReport').Add_Click({
+            try {
+                $draft = & $makeIssueDraft $reportBox.Text
+                $notice = 'This opens a public GitHub issue draft. Review the report for personal device names before submitting. You will need to sign in to GitHub and select Submit new issue.'
+                if ($draft.NeedsClipboard) {
+                    $notice += ' The full report will also be copied to your clipboard because the draft is too long.'
+                }
+                $answer = [System.Windows.MessageBox]::Show($dialog, $notice, 'Share SoundShift diagnostics', 'YesNo', 'Information')
+                if ($answer -ne [System.Windows.MessageBoxResult]::Yes) { return }
+                if ($draft.NeedsClipboard) { [System.Windows.Clipboard]::SetText($reportBox.Text) }
+                [System.Diagnostics.Process]::Start($draft.Url) | Out-Null
+            } catch {
+                [System.Windows.MessageBox]::Show($dialog, "Could not open the GitHub draft. $($_.Exception.Message)", 'SoundShift', 'OK', 'Warning') | Out-Null
+            }
+        }.GetNewClosure())
+        $dialog.FindName('closeReport').Add_Click({ $dialog.Close() }.GetNewClosure())
+        [void]$dialog.ShowDialog()
+    } catch { & $setStatus "Diagnostics could not open: $($_.Exception.Message)" 'ERROR' }
+}.GetNewClosure())
 
 $saveSettings = {
     $parsedDelay = 0

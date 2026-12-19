@@ -41,7 +41,7 @@ internal static class SoundShiftLauncher
             {
                 const string showWindow = "[void]$window.ShowDialog()";
                 if (!script.Contains(showWindow)) throw new InvalidOperationException("The window entry point was not found.");
-                script = script.Replace(showWindow, "& $applyTheme $true; if ($window.FindName('devicesCard').Background.Color.ToString() -ne '#FF252638') { throw 'Dark card background did not update.' }; & $applyTheme $false; if ($window.FindName('devicesCard').Background.Color.ToString() -ne '#FFFFFFFF') { throw 'Light card background did not update.' }; & $refreshDevices; 'UI initialized'");
+                script = script.Replace(showWindow, "& $applyTheme $true; if ($window.FindName('devicesCard').Background.Color.ToString() -ne '#FF252638') { throw 'Dark card background did not update.' }; & $applyTheme $false; if ($window.FindName('devicesCard').Background.Color.ToString() -ne '#FFFFFFFF') { throw 'Light card background did not update.' }; & $refreshDevices; [System.Windows.Markup.XamlReader]::Parse($diagnosticXaml) | Out-Null; & $makeDiagnosticReport $false | Out-Null; $draft = & $makeIssueDraft 'sample'; if ($draft.NeedsClipboard -or -not $draft.Url.StartsWith('https://github.com/Dumstorff/SoundShift/issues/new?')) { throw 'Issue draft check failed.' }; 'UI initialized'");
             }
 
             using (Runspace runspace = RunspaceFactory.CreateRunspace())
