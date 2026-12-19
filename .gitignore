@@ -1,0 +1,7 @@
+.release-build-*/
+.a50-build/
+.responsive-build/
+.window-build/
+.soundshift-build/
+releases/
+.soundshift-package.zip
