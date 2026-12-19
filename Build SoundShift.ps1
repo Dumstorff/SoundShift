@@ -23,7 +23,8 @@ $arguments = @(
     "/reference:$($automation.FullName)", '/reference:System.Windows.Forms.dll',
     "/resource:$root\SoundShift.ps1,SoundShift.ps1",
     "/resource:$root\SoundShift.Release.json,SoundShift.Release.json",
-    "$root\SoundShift.Launcher.cs"
+    "$root\SoundShift.Launcher.cs",
+    "$root\SoundShift.Updater.cs"
 )
 & $compiler @arguments
 if ($LASTEXITCODE -ne 0) { throw "Compiler exited with code $LASTEXITCODE." }

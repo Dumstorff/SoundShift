@@ -80,8 +80,7 @@ on physical A50 hardware by the project author.
 
 SoundShift checks a public GitHub repository's latest published release when it
 starts. Friends can also select Check for updates. When a newer version exists,
-SoundShift offers to open the release page. Friends download the ZIP, close
-SoundShift, and replace the executable. Their settings stay in their Windows
+SoundShift offers to download, install, and restart the app. Their settings stay in their Windows
 local app data folder.
 
 ### One-time setup
@@ -103,7 +102,7 @@ local app data folder.
 2. Run `Build Release.ps1`.
 3. Publish a new GitHub release with the matching version tag, then attach
    the ZIP from `releases`.
-4. Friends will see the update notice on their next launch or manual check.
+4. Friends can accept and install the update from their app.
 
 The release builder refreshes the original `SoundShift.exe` and the current
 `SoundShift-Windows.zip`, and produces a versioned ZIP under `releases`.
@@ -122,3 +121,11 @@ before sharing. Reports stay local until you share them.
 GitHub sharing opens a draft in your browser. Review the report before selecting
 Submit new issue. Submitted issues are public. Long reports are copied to the
 clipboard so you can replace the draft excerpt with the full text.
+
+One click updates
+------------------
+When SoundShift finds a newer release, choose Download, install, and restart.
+The ZIP checksum is checked before the app is replaced. Your settings stay in
+your local Windows account. Existing SoundShift 1.1.x installations need to
+install version 1.2.0 manually once. Later versions can update in the app.
+

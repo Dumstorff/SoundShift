@@ -18,6 +18,7 @@ if (-not ('SoundShift.Audio' -as [type])) {
     try {
     Add-Type -ErrorAction Stop -Language CSharp -TypeDefinition @'
 using System;
+using System.IO;
 using System.Runtime.InteropServices;
 
 namespace SoundShift {
@@ -386,6 +387,52 @@ namespace SoundShift {
         public static volatile bool Busy;
         public static volatile string Result;
         public static volatile string Error;
+        public static volatile bool DownloadBusy;
+        public static volatile string DownloadPath;
+        public static volatile string DownloadError;
+        public static void BeginDownload(string repository, string version, string digest, string destination) {
+            if (!System.Text.RegularExpressions.Regex.IsMatch(repository ?? "", @"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$") ||
+                !System.Text.RegularExpressions.Regex.IsMatch(version ?? "", @"^\d+\.\d+\.\d+$") ||
+                !System.Text.RegularExpressions.Regex.IsMatch(digest ?? "", @"^sha256:[0-9a-fA-F]{64}$"))
+                throw new ArgumentException("The release download information is incomplete.");
+            if (DownloadBusy) return;
+            DownloadPath = null; DownloadError = null; DownloadBusy = true;
+            System.Threading.ThreadPool.QueueUserWorkItem(delegate {
+                try {
+                    System.Net.ServicePointManager.SecurityProtocol |= (System.Net.SecurityProtocolType)3072;
+                    string asset = "SoundShift-Windows-v" + version + ".zip";
+                    string url = "https://github.com/" + repository + "/releases/download/v" + version + "/" + asset;
+                    var request = (System.Net.HttpWebRequest)System.Net.WebRequest.Create(url);
+                    request.UserAgent = "SoundShift-Updater";
+                    request.Timeout = 60000;
+                    request.ReadWriteTimeout = 60000;
+                    using (var response = request.GetResponse()) {
+                        if (response.ContentLength > 67108864) throw new InvalidDataException("The update ZIP is larger than expected.");
+                        using (var input = response.GetResponseStream())
+                        using (var output = new FileStream(destination, FileMode.CreateNew, FileAccess.Write, FileShare.None)) {
+                            byte[] buffer = new byte[65536];
+                            int count;
+                            long total = 0;
+                            while ((count = input.Read(buffer, 0, buffer.Length)) > 0) {
+                                total += count;
+                                if (total > 67108864) throw new InvalidDataException("The update ZIP is larger than expected.");
+                                output.Write(buffer, 0, count);
+                            }
+                        }
+                    }
+                    using (var sha = System.Security.Cryptography.SHA256.Create())
+                    using (var stream = File.OpenRead(destination)) {
+                        string actual = "sha256:" + BitConverter.ToString(sha.ComputeHash(stream)).Replace("-", "").ToLowerInvariant();
+                        if (!String.Equals(actual, digest, StringComparison.OrdinalIgnoreCase))
+                            throw new InvalidDataException("The downloaded ZIP did not match the release checksum.");
+                    }
+                    DownloadPath = destination;
+                } catch (Exception ex) {
+                    DownloadError = ex.Message;
+                    try { if (File.Exists(destination)) File.Delete(destination); } catch { }
+                } finally { DownloadBusy = false; }
+            });
+        }
         public static void Begin(string repository) {
             if (!System.Text.RegularExpressions.Regex.IsMatch(repository ?? "", @"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"))
                 throw new ArgumentException("Invalid GitHub repository.");
@@ -848,7 +895,7 @@ $autoSaveTimer = New-Object System.Windows.Threading.DispatcherTimer
 $autoSaveTimer.Interval = [TimeSpan]::FromMilliseconds(450)
 $updateTimer = New-Object System.Windows.Threading.DispatcherTimer
 $updateTimer.Interval = [TimeSpan]::FromMilliseconds(250)
-$updateState = @{ Manual = $false }
+$updateState = @{ Manual = $false; Phase = 'check'; Workspace = ''; Release = $null }
 
 $checkForUpdates = {
     param([bool]$manual)
@@ -860,6 +907,7 @@ $checkForUpdates = {
     }
     if ([SoundShift.ReleaseClient]::Busy) { return }
     $updateState.Manual = $manual
+    $updateState.Phase = 'check'
     try {
         [SoundShift.ReleaseClient]::Begin($releaseRepository)
         $updateButton.IsEnabled = $false
@@ -868,28 +916,99 @@ $checkForUpdates = {
         if ($manual) { [System.Windows.MessageBox]::Show($_.Exception.Message, 'SoundShift updates', 'OK', 'Warning') | Out-Null }
     }
 }.GetNewClosure()
-$updateTimer.Add_Tick({
-    if ([SoundShift.ReleaseClient]::Busy) { return }
-    $updateTimer.Stop()
-    $updateButton.IsEnabled = $true
+$beginUpdateInstall = {
+    param($release)
     try {
+        $tag = ([string]$release.tag_name).TrimStart('v')
+        $version = [version]$tag
+        $assetName = "SoundShift-Windows-v$version.zip"
+        $asset = @($release.assets | Where-Object { $_.name -eq $assetName }) | Select-Object -First 1
+        if (-not $asset -or [string]$asset.digest -notmatch '^sha256:[0-9a-fA-F]{64}$') {
+            throw 'This release has no usable ZIP or SHA-256 checksum.'
+        }
+        $updateRoot = Join-Path $settingsDirectory 'Updates'
+        New-Item -ItemType Directory -Path $updateRoot -Force | Out-Null
+        $workspace = Join-Path $updateRoot ('update-' + [Guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory -Path $workspace | Out-Null
+        $zipPath = Join-Path $workspace $assetName
+        [SoundShift.ReleaseClient]::BeginDownload($releaseRepository, $version.ToString(), [string]$asset.digest, $zipPath)
+        $updateState.Phase = 'download'
+        $updateState.Workspace = $workspace
+        $updateState.Release = $release
+        $updateButton.Content = 'Downloading update...'
+        $updateButton.IsEnabled = $false
+        $updateTimer.Start()
+    } catch {
+        throw "Couldn't start the update. $($_.Exception.Message)"
+    }
+}.GetNewClosure()
+
+$updateTimer.Add_Tick({
+    if ($updateState.Phase -eq 'download') {
+        if ([SoundShift.ReleaseClient]::DownloadBusy) { return }
+    } elseif ([SoundShift.ReleaseClient]::Busy) { return }
+    $updateTimer.Stop()
+    try {
+        if ($updateState.Phase -eq 'download') {
+            if ([SoundShift.ReleaseClient]::DownloadError) { throw [SoundShift.ReleaseClient]::DownloadError }
+            $zipPath = [string][SoundShift.ReleaseClient]::DownloadPath
+            if (-not $zipPath -or -not (Test-Path -LiteralPath $zipPath -PathType Leaf)) {
+                throw 'The verified update ZIP was not found.'
+            }
+            Add-Type -AssemblyName System.IO.Compression.FileSystem
+            $archive = [System.IO.Compression.ZipFile]::OpenRead($zipPath)
+            try {
+                $entries = @($archive.Entries | Where-Object { $_.FullName -eq 'SoundShift/SoundShift.exe' })
+                if ($entries.Count -ne 1 -or $entries[0].Length -lt 4096 -or $entries[0].Length -gt 52428800) {
+                    throw 'The ZIP does not contain a valid SoundShift executable.'
+                }
+                $stagedExe = Join-Path $updateState.Workspace 'SoundShift.exe'
+                $entryStream = $entries[0].Open()
+                $stagedOutput = [IO.File]::Open($stagedExe, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
+                try { $entryStream.CopyTo($stagedOutput) } finally { $stagedOutput.Dispose(); $entryStream.Dispose() }
+            } finally { $archive.Dispose() }
+
+            $targetExe = [System.Diagnostics.Process]::GetCurrentProcess().MainModule.FileName
+            $helperExe = Join-Path $updateState.Workspace 'SoundShift-Updater.exe'
+            Copy-Item -LiteralPath $targetExe -Destination $helperExe
+            $quoteArgument = { param([string]$value) '"' + $value.Replace('"','\"') + '"' }.GetNewClosure()
+            $arguments = @('--apply-update', $stagedExe, $targetExe, [string]$SoundShiftProcessId, $updateState.Workspace)
+            $argumentLine = (($arguments | ForEach-Object { & $quoteArgument ([string]$_) }) -join ' ')
+            $start = New-Object System.Diagnostics.ProcessStartInfo
+            $start.FileName = $helperExe
+            $start.Arguments = $argumentLine
+            $start.WorkingDirectory = $updateState.Workspace
+            $start.UseShellExecute = $false
+            [Diagnostics.Process]::Start($start) | Out-Null
+            $updateButton.Content = 'Installing...'
+            $window.Close()
+            return
+        }
+
         if ([SoundShift.ReleaseClient]::Error) { throw [SoundShift.ReleaseClient]::Error }
         $release = [SoundShift.ReleaseClient]::Result | ConvertFrom-Json
         $tag = ([string]$release.tag_name).TrimStart('v')
         $latest = [version]$tag
         if ($latest -gt $appVersion) {
             $answer = [System.Windows.MessageBox]::Show(
-                "SoundShift $latest is available. Open the release page to download it?",
+                "SoundShift $latest is available. Download, install, and restart now?",
                 'SoundShift update', 'YesNo', 'Information')
             if ($answer -eq [System.Windows.MessageBoxResult]::Yes) {
-                [System.Diagnostics.Process]::Start("https://github.com/$releaseRepository/releases/latest") | Out-Null
+                & $beginUpdateInstall $release
+                return
             }
         } elseif ($updateState.Manual) {
             [System.Windows.MessageBox]::Show("You are running the latest version ($appVersion).", 'SoundShift updates', 'OK', 'Information') | Out-Null
         }
+        $updateButton.Content = 'Check for updates'
+        $updateButton.IsEnabled = $true
     } catch {
-        if ($updateState.Manual) {
-            [System.Windows.MessageBox]::Show("Could not check for updates. Check your connection and try again.", 'SoundShift updates', 'OK', 'Warning') | Out-Null
+        $updateButton.Content = 'Check for updates'
+        $updateButton.IsEnabled = $true
+        $message = "The automatic update couldn't finish. $($_.Exception.Message)" + [Environment]::NewLine + [Environment]::NewLine + 'Open the release page to download it manually?'
+        $answer = [System.Windows.MessageBox]::Show($message, 'SoundShift update', 'YesNo', 'Warning')
+        if ($answer -eq [System.Windows.MessageBoxResult]::Yes) {
+            [System.Diagnostics.Process]::Start("https://github.com/$releaseRepository/releases/latest") | Out-Null
         }
     }
 }.GetNewClosure())

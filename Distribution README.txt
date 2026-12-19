@@ -60,3 +60,11 @@ before sharing. Reports stay local until you share them.
 GitHub sharing opens a draft in your browser. Review the report before selecting
 Submit new issue. Submitted issues are public. Long reports are copied to the
 clipboard so you can replace the draft excerpt with the full text.
+
+One click updates
+------------------
+When SoundShift finds a newer release, choose Download, install, and restart.
+The ZIP checksum is checked before the app is replaced. Your settings stay in
+your local Windows account. Existing SoundShift 1.1.x installations need to
+install version 1.2.0 manually once. Later versions can update in the app.
+

@@ -1,4 +1,5 @@
 using System;
+using System.Diagnostics;
 using System.IO;
 using System.Management.Automation;
 using System.Management.Automation.Runspaces;
@@ -10,6 +11,10 @@ internal static class SoundShiftLauncher
     [STAThread]
     private static int Main(string[] args)
     {
+        if (args.Length == 5 && args[0] == "--apply-update")
+            return SoundShiftUpdater.Apply(args[1], args[2], args[3], args[4]);
+        if (args.Length == 4 && args[0] == "--cleanup-update")
+            SoundShiftUpdater.Cleanup(args[1], args[2], args[3]);
         bool check = args.Length == 1 && args[0] == "--check";
         try
         {
@@ -50,6 +55,7 @@ internal static class SoundShiftLauncher
                 runspace.ThreadOptions = PSThreadOptions.UseCurrentThread;
                 runspace.Open();
                 runspace.SessionStateProxy.SetVariable("SoundShiftReleaseConfig", releaseConfig);
+                runspace.SessionStateProxy.SetVariable("SoundShiftProcessId", Process.GetCurrentProcess().Id);
                 Runspace.DefaultRunspace = runspace;
                 try
                 {
